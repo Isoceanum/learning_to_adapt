@@ -10,7 +10,7 @@ from learning_to_adapt.envs import *
 import json
 import os
 
-EXP_NAME = 'mb_mpc_baseline_2'
+EXP_NAME = 'mb_mpc_baseline_3'
 
 
 def run_experiment(config):
