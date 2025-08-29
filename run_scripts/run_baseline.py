@@ -10,7 +10,7 @@ from learning_to_adapt.envs import *
 import json
 import os
 
-EXP_NAME = 'mb_mpc_baseline_1'
+EXP_NAME = 'mb_mpc_baseline_2'
 
 
 def run_experiment(config):
@@ -75,7 +75,7 @@ if __name__ == '__main__':
 
             # Policy
             'n_candidates': 2000,
-            'horizon': 20,
+            'horizon': 10,
             'use_cem': False,
             'num_cem_iters': 5,
             'discount': 1.,
@@ -89,7 +89,7 @@ if __name__ == '__main__':
             'n_itr': 15,
             'learning_rate': 1e-3,
             'batch_size': 128,
-            'dynamic_model_epochs': 100,
+            'dynamic_model_epochs': 50,
             'valid_split_ratio': 0.1,
             'rolling_average_persitency': 0.99,
 
