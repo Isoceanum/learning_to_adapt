@@ -2,14 +2,17 @@ import numpy as np
 import scipy
 import scipy.signal
 import json
-import tensorflow as tf
+import random
+import torch
 
 def compile_function(inputs, outputs, log_name=None):
-    def run(*input_vals):
-        sess = tf.get_default_session()
-        return sess.run(outputs, feed_dict=dict(list(zip(inputs, input_vals))))
-
-    return run
+    """
+    TensorFlow-specific compile removed. For PyTorch/NumPy code paths, simply return
+    a callable if provided, or a lambda that returns the static outputs.
+    """
+    if callable(outputs):
+        return outputs
+    return lambda *args, **kwargs: outputs
 
 def get_original_tf_name(name):
     """
@@ -193,20 +196,15 @@ def create_feed_dict(placeholder_dict, value_dict):
 
 def set_seed(seed):
     """
-    Set the random seed for all random number generators
-
-    Args:
-        seed (int) : seed to use
-
-    Returns:
-        None
+    Set the random seed for Python, NumPy, and PyTorch to improve reproducibility.
     """
-    import random
-    import tensorflow as tf
     seed %= 4294967294
     random.seed(seed)
     np.random.seed(seed)
-    tf.set_random_seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
     print('using seed %s' % (str(seed)))
 
 

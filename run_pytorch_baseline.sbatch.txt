@@ -1,0 +1,55 @@
+#!/bin/bash
+#SBATCH --job-name=nagabadi_base
+#SBATCH --partition=a100q
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=10
+#SBATCH --time=02:00:00
+#SBATCH --output=out.txt
+#SBATCH --error=err.txt
+
+# Singularity module (cluster-specific)
+module load singularity-ce/4.2.2
+
+# Pass environment variables into the container
+export SINGULARITYENV_MUJOCO_GL=egl
+export SINGULARITYENV_OMP_NUM_THREADS=1
+export SINGULARITYENV_CUBLAS_WORKSPACE_CONFIG=:16:8
+export SINGULARITYENV_PYTHONHASHSEED=0
+
+# Paths (adjust if different)
+HOST_CODE_DIR=/global/D1/homes/ismailou/nagabandi/learning_to_adapt
+HOST_MUJOCO_DIR=/global/D1/homes/ismailou/.mujoco
+SIF_PATH=/global/D1/homes/ismailou/nagabandi/learning_to_adapt.sif
+
+# Run inside container with GPU support
+singularity exec --nv \
+  --bind ${HOST_CODE_DIR}:/root/code \
+  --bind ${HOST_MUJOCO_DIR}:/root/.mujoco \
+  ${SIF_PATH} \
+  /bin/bash -lc '
+set -euo pipefail
+cd /root/code
+
+# Optional: ensure Python exists and print versions
+python3 -V || true
+pip -V || true
+
+# Create a local venv inside the bind mount so installs persist across jobs
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+
+# Install PyTorch (CUDA 12.1 wheel for A100; fallback to CPU if necessary)
+pip install --index-url https://download.pytorch.org/whl/cu121 torch==2.4.0 || pip install torch==2.4.0
+
+# Minimal deps only (avoid legacy requirements.txt TensorFlow pins)
+pip install numpy==1.26.4 scipy==1.10.1 gym==0.21.0 pyprind joblib matplotlib==3.7 tqdm
+
+# Optional: make a tiny test run by reducing iterations (uncomment to use)
+# sed -i.bak "s/'n_itr': 15/'n_itr': 2/" run_scripts/run_baseline.py
+# sed -i.bak "s/'num_rollouts': 10/'num_rollouts': 2/" run_scripts/run_baseline.py
+# sed -i.bak "s/'dynamic_model_epochs': 100/'dynamic_model_epochs': 10/" run_scripts/run_baseline.py
+
+python run_scripts/run_baseline.py
+'
+

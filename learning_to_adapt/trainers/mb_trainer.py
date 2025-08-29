@@ -1,4 +1,3 @@
-import tensorflow as tf
 import time
 from learning_to_adapt.logger import logger
 
@@ -43,77 +42,67 @@ class Trainer(object):
 
         self.initial_random_samples = initial_random_samples
 
-        if sess is None:
-            sess = tf.Session()
-        self.sess = sess
+        # TensorFlow session removed in PyTorch port
+        self.sess = None
 
     def train(self):
         """
         Collects data and trains the dynamics model
         """
-        with self.sess.as_default() as sess:
+        start_time = time.time()
+        for itr in range(self.start_itr, self.n_itr):
+            itr_start_time = time.time()
+            logger.log("\n ---------------- Iteration %d ----------------" % itr)
 
-            # Initialize uninitialized vars  (only initialize vars that were not loaded)
-            # uninit_vars = [var for var in tf.global_variables() if not sess.run(tf.is_variable_initialized(var))]
-            sess.run(tf.initializers.global_variables())
+            time_env_sampling_start = time.time()
 
-            start_time = time.time()
-            for itr in range(self.start_itr, self.n_itr):
-                itr_start_time = time.time()
-                logger.log("\n ---------------- Iteration %d ----------------" % itr)
+            if self.initial_random_samples and itr == 0:
+                logger.log("Obtaining random samples from the environment...")
+                env_paths = self.sampler.obtain_samples(log=True, random=True, log_prefix='')
 
-                time_env_sampling_start = time.time()
+            else:
+                logger.log("Obtaining samples from the environment using the policy...")
+                env_paths = self.sampler.obtain_samples(log=True, log_prefix='')
 
-                if self.initial_random_samples and itr == 0:
-                    logger.log("Obtaining random samples from the environment...")
-                    env_paths = self.sampler.obtain_samples(log=True, random=True, log_prefix='')
+            logger.record_tabular('Time-EnvSampling', time.time() - time_env_sampling_start)
 
-                else:
-                    logger.log("Obtaining samples from the environment using the policy...")
-                    env_paths = self.sampler.obtain_samples(log=True, log_prefix='')
+            ''' -------------- Process the samples ----------------'''
+            logger.log("Processing environment samples...")
 
-                logger.record_tabular('Time-EnvSampling', time.time() - time_env_sampling_start)
+            time_env_samp_proc = time.time()
+            samples_data = self.sample_processor.process_samples(env_paths, log=True)
+            logger.record_tabular('Time-EnvSampleProc', time.time() - time_env_samp_proc)
 
-                ''' -------------- Process the samples ----------------'''
-                logger.log("Processing environment samples...")
+            ''' --------------- Fit the dynamics model --------------- '''
 
-                time_env_samp_proc = time.time()
-                samples_data = self.sample_processor.process_samples(env_paths, log=True)
-                logger.record_tabular('Time-EnvSampleProc', time.time() - time_env_samp_proc)
+            time_fit_start = time.time()
 
-                ''' --------------- Fit the dynamics model --------------- '''
+            logger.log("Training dynamics model for %i epochs ..." % (self.dynamics_model_max_epochs))
+            self.dynamics_model.fit(samples_data['observations'],
+                                    samples_data['actions'],
+                                    samples_data['next_observations'],
+                                    epochs=self.dynamics_model_max_epochs,
+                                    verbose=True,
+                                    log_tabular=True)
 
-                time_fit_start = time.time()
+            logger.record_tabular('Time-ModelFit', time.time() - time_fit_start)
 
-                logger.log("Training dynamics model for %i epochs ..." % (self.dynamics_model_max_epochs))
-                self.dynamics_model.fit(samples_data['observations'],
-                                        samples_data['actions'],
-                                        samples_data['next_observations'],
-                                        epochs=self.dynamics_model_max_epochs,
-                                        verbose=True,
-                                        log_tabular=True)
+            """ ------------------- Logging --------------------------"""
+            logger.logkv('Itr', itr)
+            logger.logkv('n_timesteps', self.sampler.total_timesteps_sampled)
 
-                logger.record_tabular('Time-ModelFit', time.time() - time_fit_start)
+            logger.logkv('Time', time.time() - start_time)
+            logger.logkv('ItrTime', time.time() - itr_start_time)
 
-                """ ------------------- Logging --------------------------"""
-                logger.logkv('Itr', itr)
-                logger.logkv('n_timesteps', self.sampler.total_timesteps_sampled)
+            logger.log("Saving snapshot...")
+            params = self.get_itr_snapshot(itr)
+            self.log_diagnostics(env_paths, '')
+            logger.save_itr_params(itr, params)
+            logger.log("Saved")
 
-                logger.logkv('Time', time.time() - start_time)
-                logger.logkv('ItrTime', time.time() - itr_start_time)
-
-                logger.log("Saving snapshot...")
-                params = self.get_itr_snapshot(itr)
-                self.log_diagnostics(env_paths, '')
-                logger.save_itr_params(itr, params)
-                logger.log("Saved")
-
-                logger.dumpkvs()
-                if itr == 1:
-                    sess.graph.finalize()
+            logger.dumpkvs()
 
         logger.log("Training finished")
-        self.sess.close()
 
     def get_itr_snapshot(self, itr):
         """

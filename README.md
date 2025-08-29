@@ -1,7 +1,7 @@
 # Learning to Adapt in Dynamic, Real-World Environment through Meta-Reinforcement Learning
 
 Implementation of [Learning to Adapt in Dynamic, Real-World Environment through Meta-Reinforcement Learning](https://arxiv.org/abs/1803.11347).
-The code is written in Python 3 and builds on Tensorflow. The environments require the Mujoco131 physics engine.
+The code is written in Python 3 and now uses PyTorch 2.x for learning components. The environments require the Mujoco131 physics engine.
 
 ## Getting Started
 ### A. Docker
@@ -39,6 +39,8 @@ We have also implement a non-adaptive model-based method that uses random shooti
 can run this baseline by executing the command:
 
 ``` python run_scripts/run_mb_mpc.py ```
+
+Note: As of the PyTorch rewrite, TensorFlow is no longer required. See TF_TO_TORCH_PARITY_NOTES.md for details on the TF→Torch mapping and parity.
 
 
 When running experiments, the data will be stored in ``` data/$EXPERIMENT_NAME ```. You can visualize the learning process

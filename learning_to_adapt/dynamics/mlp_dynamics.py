@@ -1,46 +1,48 @@
-from learning_to_adapt.dynamics.core.layers import MLP
 from collections import OrderedDict
-import tensorflow as tf
 import numpy as np
-from learning_to_adapt.utils.serializable import Serializable
-from learning_to_adapt.utils import tensor_utils
-from learning_to_adapt.logger import logger
 import time
+import torch
+import torch.nn as nn
+import torch.optim as optim
+
+from learning_to_adapt.utils.serializable import Serializable
+from learning_to_adapt.logger import logger
 
 
 class MLPDynamicsModel(Serializable):
     """
-    Class for MLP continous dynamics model
+    Class for MLP continuous dynamics model (PyTorch implementation)
     """
 
     _activations = {
-        None: tf.identity,
-        "relu": tf.nn.relu,
-        "tanh": tf.tanh,
-        "sigmoid": tf.sigmoid,
-        "softmax": tf.nn.softmax,
-        "swish": lambda x: x * tf.sigmoid(x)
+        None: None,
+        "relu": nn.ReLU,
+        "tanh": nn.Tanh,
+        "sigmoid": nn.Sigmoid,
+        "softmax": lambda: nn.Softmax(dim=-1),
+        "swish": lambda: nn.SiLU(),
     }
 
     def __init__(self,
                  name,
                  env,
                  hidden_sizes=(512, 512),
-                 hidden_nonlinearity=tf.nn.relu,
+                 hidden_nonlinearity='relu',
                  output_nonlinearity=None,
                  batch_size=500,
                  learning_rate=0.001,
                  normalize_input=True,
-                 optimizer=tf.train.AdamOptimizer,
+                 optimizer=optim.Adam,
                  valid_split_ratio=0.2,
                  rolling_average_persitency=0.99,
                  ):
-
         Serializable.quick_init(self, locals())
+
+        torch.set_default_dtype(torch.float32)
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
         self.normalization = None
         self.normalize_input = normalize_input
-        self.next_batch = None
 
         self.valid_split_ratio = valid_split_ratio
         self.rolling_average_persitency = rolling_average_persitency
@@ -52,41 +54,39 @@ class MLPDynamicsModel(Serializable):
         self._dataset_test = None
 
         # determine dimensionality of state and action space
-        self.obs_space_dims = obs_space_dims = env.observation_space.shape[0]
-        self.action_space_dims = action_space_dims = env.action_space.shape[0]
+        self.obs_space_dims = env.observation_space.shape[0]
+        self.action_space_dims = env.action_space.shape[0]
 
-        hidden_nonlinearity = self._activations[hidden_nonlinearity]
-        output_nonlinearity = self._activations[output_nonlinearity]
+        # Build model
+        hidden_act_ctor = self._activations[hidden_nonlinearity]
+        output_act_ctor = self._activations[output_nonlinearity]
+        layers = []
+        input_dim = self.obs_space_dims + self.action_space_dims
+        last_dim = input_dim
+        for hs in hidden_sizes:
+            layers.append(nn.Linear(last_dim, hs))
+            self._init_linear(layers[-1])
+            if hidden_act_ctor is not None:
+                layers.append(hidden_act_ctor() if callable(hidden_act_ctor) else hidden_act_ctor)
+            last_dim = hs
+        out_layer = nn.Linear(last_dim, self.obs_space_dims)
+        self._init_linear(out_layer)
+        if output_act_ctor is None:
+            layers.append(out_layer)
+        else:
+            layers.append(out_layer)
+            layers.append(output_act_ctor() if callable(output_act_ctor) else output_act_ctor)
+        self.model = nn.Sequential(*layers).to(self.device)
 
-        with tf.variable_scope(name):
-            # placeholders
-            self.obs_ph = tf.placeholder(tf.float32, shape=(None, obs_space_dims))
-            self.act_ph = tf.placeholder(tf.float32, shape=(None, action_space_dims))
-            self.delta_ph = tf.placeholder(tf.float32, shape=(None, obs_space_dims))
+        # Optimizer
+        self.optimizer = optimizer(self.model.parameters(), lr=self.learning_rate)
 
-            # concatenate action and observation --> NN input
-            self.nn_input = tf.concat([self.obs_ph, self.act_ph], axis=1)
+        self._networks = [self.model]
 
-            # create MLP
-            with tf.variable_scope('ff_model'):
-                mlp = MLP(name,
-                          output_dim=obs_space_dims,
-                          hidden_sizes=hidden_sizes,
-                          hidden_nonlinearity=hidden_nonlinearity,
-                          output_nonlinearity=output_nonlinearity,
-                          input_var=self.nn_input,
-                          input_dim=obs_space_dims+action_space_dims)
-
-            self.delta_pred = mlp.output_var  # shape: (batch_size, ndim_obs, n_models)
-
-            self.loss = tf.reduce_mean(tf.square(self.delta_ph - self.delta_pred))
-            self.optimizer = optimizer(self.learning_rate)
-            self.train_op = self.optimizer.minimize(self.loss)
-
-            # tensor_utils
-            self.f_delta_pred = tensor_utils.compile_function([self.obs_ph, self.act_ph], self.delta_pred)
-
-        self._networks = [mlp]
+    def _init_linear(self, linear):
+        nn.init.xavier_uniform_(linear.weight)
+        if linear.bias is not None:
+            nn.init.zeros_(linear.bias)
 
     def fit(self, obs, act, obs_next, epochs=1000, compute_normalization=True,
             valid_split_ratio=None, rolling_average_persitency=None, verbose=False, log_tabular=False):
@@ -100,8 +100,6 @@ class MLPDynamicsModel(Serializable):
         if rolling_average_persitency is None: rolling_average_persitency = self.rolling_average_persitency
 
         assert 1 > valid_split_ratio >= 0
-
-        sess = tf.get_default_session()
 
         if (self.normalization is None or compute_normalization) and self.normalize_input:
             self.compute_normalization(obs, act, obs_next)
@@ -128,68 +126,64 @@ class MLPDynamicsModel(Serializable):
             self._dataset_train['act'] = np.concatenate([self._dataset_train['act'], act_train])
             self._dataset_train['delta'] = np.concatenate([self._dataset_train['delta'], delta_train])
 
-        if self.next_batch is None:
-            self.next_batch, self.iterator = self._data_input_fn(self._dataset_train['obs'],
-                                                                 self._dataset_train['act'],
-                                                                 self._dataset_train['delta'],
-                                                                 batch_size=self.batch_size)
-
         valid_loss_rolling_average = None
         epoch_times = []
 
         """ ------- Looping over training epochs ------- """
         for epoch in range(epochs):
-
-            # initialize data queue
-            feed_dict = {self.obs_dataset_ph: self._dataset_train['obs'],
-                         self.act_dataset_ph: self._dataset_train['act'],
-                         self.delta_dataset_ph: self._dataset_train['delta']}
-
-            sess.run(self.iterator.initializer, feed_dict=feed_dict)
-
             # preparations for recording training stats
             batch_losses = []
             t0 = time.time()
 
-            """ ------- Looping through the shuffled and batched dataset for one epoch -------"""
-            while True:
-                try:
-                    obs_batch, act_batch, delta_batch = sess.run(self.next_batch)
-                    # run train op
-                    batch_loss, _ = sess.run([self.loss, self.train_op],
-                                                   feed_dict={self.obs_ph: obs_batch,
-                                                              self.act_ph: act_batch,
-                                                              self.delta_ph: delta_batch})
+            # Build DataLoader each epoch to preserve shuffling semantics
+            train_obs = self._dataset_train['obs']
+            train_act = self._dataset_train['act']
+            train_delta = self._dataset_train['delta']
+            dataset_size = train_obs.shape[0]
+            indices = np.arange(dataset_size)
+            np.random.shuffle(indices)
+            # Iterate over batches
+            for start in range(0, dataset_size, self.batch_size):
+                end = min(start + self.batch_size, dataset_size)
+                batch_idx = indices[start:end]
+                obs_batch = torch.from_numpy(train_obs[batch_idx]).to(self.device)
+                act_batch = torch.from_numpy(train_act[batch_idx]).to(self.device)
+                delta_batch = torch.from_numpy(train_delta[batch_idx]).to(self.device)
 
-                    batch_losses.append(batch_loss)
+                nn_input = torch.cat([obs_batch, act_batch], dim=1)
+                pred = self.model(nn_input)
+                loss = torch.mean((delta_batch - pred) ** 2)
 
-                except tf.errors.OutOfRangeError:
-                    obs_test = self._dataset_test['obs']
-                    act_test = self._dataset_test['act']
-                    delta_test = self._dataset_test['delta']
+                self.optimizer.zero_grad()
+                loss.backward()
+                self.optimizer.step()
 
-                    # compute validation loss
-                    feed_dict = {self.obs_ph: obs_test,
-                                 self.act_ph: act_test,
-                                 self.delta_ph: delta_test}
-                    valid_loss = sess.run(self.loss, feed_dict=feed_dict)
+                batch_losses.append(loss.detach().cpu().item())
 
-                    if valid_loss_rolling_average is None:
-                        valid_loss_rolling_average = 1.5 * valid_loss  # set initial rolling to a higher value avoid too early stopping
-                        valid_loss_rolling_average_prev = 2 * valid_loss
-                        if valid_loss < 0:
-                            valid_loss_rolling_average = valid_loss/1.5  # set initial rolling to a higher value avoid too early stopping
-                            valid_loss_rolling_average_prev = valid_loss/2
+            # Validation on full test set
+            obs_test = torch.from_numpy(self._dataset_test['obs']).to(self.device)
+            act_test = torch.from_numpy(self._dataset_test['act']).to(self.device)
+            delta_test = torch.from_numpy(self._dataset_test['delta']).to(self.device)
+            with torch.no_grad():
+                nn_input = torch.cat([obs_test, act_test], dim=1)
+                pred = self.model(nn_input)
+                valid_loss = torch.mean((delta_test - pred) ** 2).detach().cpu().item()
 
-                    valid_loss_rolling_average = rolling_average_persitency*valid_loss_rolling_average \
-                                                 + (1.0-rolling_average_persitency)*valid_loss
+            if valid_loss_rolling_average is None:
+                valid_loss_rolling_average = 1.5 * valid_loss
+                valid_loss_rolling_average_prev = 2 * valid_loss
+                if valid_loss < 0:
+                    valid_loss_rolling_average = valid_loss / 1.5
+                    valid_loss_rolling_average_prev = valid_loss / 2
 
-                    if verbose:
-                        logger.log("Training DynamicsModel - finished epoch %i --"
-                                   "train loss: %.4f  valid loss: %.4f  valid_loss_mov_avg: %.4f  epoch time: %.2f"
-                                   % (epoch, np.mean(batch_losses), valid_loss, valid_loss_rolling_average,
-                                      time.time() - t0))
-                    break
+            valid_loss_rolling_average = rolling_average_persitency * valid_loss_rolling_average + \
+                                          (1.0 - rolling_average_persitency) * valid_loss
+
+            if verbose:
+                logger.log(
+                    "Training DynamicsModel - finished epoch %i --train loss: %.4f  valid loss: %.4f  valid_loss_mov_avg: %.4f  epoch time: %.2f"
+                    % (epoch, np.mean(batch_losses), valid_loss, valid_loss_rolling_average, time.time() - t0)
+                )
 
             if valid_loss_rolling_average_prev < valid_loss_rolling_average or epoch == epochs - 1:
                 logger.log('Stopping Training of Model since its valid_loss_rolling_average decreased')
@@ -210,10 +204,14 @@ class MLPDynamicsModel(Serializable):
 
         if self.normalize_input:
             obs, act = self._normalize_data(obs, act)
-            delta = np.array(self.f_delta_pred(obs, act))
+            with torch.no_grad():
+                nn_input = torch.from_numpy(np.concatenate([obs, act], axis=1)).to(self.device)
+                delta = self.model(nn_input).cpu().numpy()
             delta = denormalize(delta, self.normalization['delta'][0], self.normalization['delta'][1])
         else:
-            delta = np.array(self.f_delta_pred(obs, act))
+            with torch.no_grad():
+                nn_input = torch.from_numpy(np.concatenate([obs, act], axis=1)).to(self.device)
+                delta = self.model(nn_input).cpu().numpy()
 
         assert delta.ndim == 2
 
@@ -221,23 +219,7 @@ class MLPDynamicsModel(Serializable):
 
         return pred_obs
 
-    def _data_input_fn(self, obs, act, delta, batch_size=500, buffer_size=100000):
-
-        assert obs.ndim == act.ndim == delta.ndim == 2, "inputs must have 2 dims"
-        assert obs.shape[0] == act.shape[0] == delta.shape[0], "inputs must have same length along axis 0"
-        assert obs.shape[1] == delta.shape[1], "obs and obs_next must have same length along axis 1 "
-
-        self.obs_dataset_ph = tf.placeholder(tf.float32, (None, obs.shape[1]))
-        self.act_dataset_ph = tf.placeholder(tf.float32, (None, act.shape[1]))
-        self.delta_dataset_ph = tf.placeholder(tf.float32, (None, delta.shape[1]))
-
-        dataset = tf.data.Dataset.from_tensor_slices((self.obs_dataset_ph, self.act_dataset_ph, self.delta_dataset_ph))
-        dataset = dataset.batch(batch_size)
-        dataset = dataset.shuffle(buffer_size=buffer_size)
-        iterator = dataset.make_initializable_iterator()
-        next_batch = iterator.get_next()
-
-        return next_batch, iterator
+    # TF data input fn removed in PyTorch version
 
     def _normalize_data(self, obs, act, obs_next=None):
         obs_normalized = normalize(obs, self.normalization['obs'][0], self.normalization['obs'][1])
