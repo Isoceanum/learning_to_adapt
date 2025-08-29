@@ -75,21 +75,21 @@ if __name__ == '__main__':
 
             # Policy
             'n_candidates': 2000,
-            'horizon': 20,
+            'horizon': 10,
             'use_cem': False,
             'num_cem_iters': 5,
             'discount': 1.,
 
             # Sampling
-            'max_path_length': 100,
-            'num_rollouts': 10,
+            'max_path_length': 1000,
+            'num_rollouts': 64,
             'initial_random_samples': True,
 
             # Training
             'n_itr': 50,
             'learning_rate': 1e-3,
-            'batch_size': 128,
-            'dynamic_model_epochs': 100,
+            'batch_size': 500,
+            'dynamic_model_epochs': 50,
             'valid_split_ratio': 0.1,
             'rolling_average_persitency': 0.99,
 
