@@ -70,7 +70,7 @@ if __name__ == '__main__':
 
     config = {
             # Environment
-            'env': HalfCheetahEnv,
+            'env':  AntEnv,
             'task': None,
 
             # Policy
